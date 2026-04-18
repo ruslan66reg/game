@@ -2,13 +2,13 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Побег от Рыжевского</title>
     <style>
-        body { margin: 0; padding: 0; overflow: hidden; background-color: #87CEEB; font-family: sans-serif; touch-action: none; }
-        canvas { display: block; }
+        body { margin: 0; overflow: hidden; background-color: #87CEEB; touch-action: none; font-family: sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; }
         #message { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); text-align: center; font-size: 24px; font-weight: bold; color: white; text-shadow: 2px 2px 4px black; display: none; }
-        #instruction { position: absolute; bottom: 10%; width: 100%; text-align: center; color: white; font-size: 20px; font-weight: bold; text-shadow: 1px 1px 2px black; pointer-events: none;}
+        #instruction { position: absolute; top: 10%; width: 100%; text-align: center; color: white; font-size: 20px; font-weight: bold; text-shadow: 1px 1px 2px black; pointer-events: none;}
     </style>
 </head>
 <body>
@@ -16,41 +16,51 @@
     <div id="instruction">ЖМИ НА ЭКРАН ЧТОБЫ ПРЫГАТЬ</div>
     <canvas id="gameCanvas"></canvas>
 
-    <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script>
-        const tg = window.Telegram.WebApp;
-        tg.expand(); // Расширяем на весь экран Телеги
-
         const canvas = document.getElementById("gameCanvas");
         const ctx = canvas.getContext("2d");
         const msgDiv = document.getElementById("message");
 
-        canvas.width = window.innerWidth;
-        canvas.height = window.innerHeight;
+        // Подстраиваем размер под экран телефона
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
 
-        // Изображения (положи zhenya.png и sasha.png рядом с этим файлом)
-        const imgZhenya = new Image(); imgZhenya.src = "zhenya.png";
-        const imgSasha = new Image(); imgSasha.src = "sasha.png";
+        // Безопасная загрузка Жени
+        const imgZhenya = new Image(); 
+        imgZhenya.src = "zhenya.png";
+        let zhenyaLoaded = false;
+        imgZhenya.onload = () => { zhenyaLoaded = true; };
+
+        // Безопасная загрузка Саши
+        const imgSasha = new Image(); 
+        imgSasha.src = "sasha.png";
+        let sashaLoaded = false;
+        imgSasha.onload = () => { sashaLoaded = true; };
 
         let frames = 0;
         let isGameOver = false;
 
-        // Женя
+        // Настройки Жени
         const zhenya = {
-            x: 100, y: 0, width: 60, height: 80,
+            x: 80, y: 0, width: 60, height: 80,
             dy: 0, gravity: 0.6, jumpPower: -12, grounded: false,
             draw: function() {
-                if (imgZhenya.complete) {
+                if (zhenyaLoaded) {
                     ctx.drawImage(imgZhenya, this.x, this.y, this.width, this.height);
                 } else {
-                    ctx.fillStyle = "pink"; ctx.fillRect(this.x, this.y, this.width, this.height);
+                    ctx.fillStyle = "pink"; ctx.fillRect(this.x, this.y, this.width, this.height); // Если картинки нет, бежит розовый квадрат
                 }
             },
             update: function() {
                 this.dy += this.gravity;
                 this.y += this.dy;
-                if (this.y + this.height > canvas.height - 50) { // Уровень земли
-                    this.y = canvas.height - 50 - this.height;
+                let groundY = canvas.height - 50;
+                if (this.y + this.height > groundY) {
+                    this.y = groundY - this.height;
                     this.dy = 0;
                     this.grounded = true;
                 } else {
@@ -65,16 +75,16 @@
         // Трамваи (препятствия)
         const obstacles = [];
         function handleObstacles() {
-            if (frames % 120 === 0) { // Каждые 120 кадров спавним препятствие
-                obstacles.push({ x: canvas.width, y: canvas.height - 100, width: 80, height: 50, speed: 6 });
+            if (frames % 100 === 0) { // Спавним трамвай
+                obstacles.push({ x: canvas.width, y: canvas.height - 90, width: 80, height: 40, speed: 6 });
             }
             for (let i = 0; i < obstacles.length; i++) {
                 let obs = obstacles[i];
                 obs.x -= obs.speed;
-                ctx.fillStyle = "red";
-                ctx.fillRect(obs.x, obs.y, obs.width, obs.height); // Рисуем трамвай красным квадратом пока нет картинки
+                ctx.fillStyle = "#B22222"; // Цвет трамвая
+                ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
 
-                // Столкновение!
+                // Если Женя врезалась
                 if (zhenya.x < obs.x + obs.width && zhenya.x + zhenya.width > obs.x &&
                     zhenya.y < obs.y + obs.height && zhenya.y + zhenya.height > obs.y) {
                     isGameOver = true;
@@ -82,14 +92,16 @@
                     msgDiv.style.display = "block";
                 }
             }
-            if (obstacles.length > 0 && obstacles[0].x < -100) obstacles.shift(); // Удаляем ушедшие за экран
+            // Удаляем старые трамваи
+            while(obstacles.length > 0 && obstacles[0].x < -100) obstacles.shift();
         }
 
-        // Саша (бежит сзади)
+        // Настройки Саши
         const sasha = {
-            x: 10, y: canvas.height - 130, width: 60, height: 80,
+            x: 10, width: 60, height: 80,
             draw: function() {
-                if (imgSasha.complete) {
+                this.y = canvas.height - 50 - this.height;
+                if (sashaLoaded) {
                     ctx.drawImage(imgSasha, this.x, this.y, this.width, this.height);
                 } else {
                     ctx.fillStyle = "blue"; ctx.fillRect(this.x, this.y, this.width, this.height);
@@ -97,12 +109,13 @@
             }
         };
 
-        // Земля
+        // Рисуем землю
         function drawGround() {
             ctx.fillStyle = "#556B2F";
             ctx.fillRect(0, canvas.height - 50, canvas.width, 50);
         }
 
+        // Главный цикл игры
         function loop() {
             if (isGameOver) return;
             ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -115,10 +128,9 @@
             requestAnimationFrame(loop);
         }
 
-        // Управление прыжком (клик мышкой или тап пальцем)
-        window.addEventListener('pointerdown', function() {
-            zhenya.jump();
-        });
+        // Обработка тапов (прыжок)
+        window.addEventListener('pointerdown', () => zhenya.jump());
+        window.addEventListener('touchstart', (e) => { e.preventDefault(); zhenya.jump(); }, {passive: false});
 
         loop();
     </script>
