@@ -7,7 +7,7 @@
     <style>
         body { margin: 0; overflow: hidden; background-color: #87CEEB; touch-action: none; font-family: sans-serif; }
         canvas { display: block; width: 100vw; height: 100vh; }
-        #message { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); text-align: center; font-size: 24px; font-weight: bold; color: white; text-shadow: 2px 2px 4px black; display: none; }
+        #message { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); text-align: center; font-size: 22px; font-weight: bold; color: white; text-shadow: 2px 2px 4px black; display: none; width: 90%; }
         #instruction { position: absolute; top: 10%; width: 100%; text-align: center; color: white; font-size: 20px; font-weight: bold; text-shadow: 1px 1px 2px black; pointer-events: none;}
     </style>
 </head>
@@ -21,7 +21,6 @@
         const ctx = canvas.getContext("2d");
         const msgDiv = document.getElementById("message");
 
-        // Подстраиваем размер под экран телефона
         function resize() {
             canvas.width = window.innerWidth;
             canvas.height = window.innerHeight;
@@ -29,13 +28,13 @@
         window.addEventListener('resize', resize);
         resize();
 
-        // Безопасная загрузка Жени
+        // Загрузка Жени
         const imgZhenya = new Image(); 
         imgZhenya.src = "zhenya.png";
         let zhenyaLoaded = false;
         imgZhenya.onload = () => { zhenyaLoaded = true; };
 
-        // Безопасная загрузка Саши
+        // Загрузка Саши
         const imgSasha = new Image(); 
         imgSasha.src = "sasha.png";
         let sashaLoaded = false;
@@ -44,15 +43,14 @@
         let frames = 0;
         let isGameOver = false;
 
-        // Настройки Жени
         const zhenya = {
             x: 80, y: 0, width: 60, height: 80,
-            dy: 0, gravity: 0.6, jumpPower: -12, grounded: false,
+            dy: 0, gravity: 0.5, jumpPower: -11, grounded: false,
             draw: function() {
                 if (zhenyaLoaded) {
                     ctx.drawImage(imgZhenya, this.x, this.y, this.width, this.height);
                 } else {
-                    ctx.fillStyle = "pink"; ctx.fillRect(this.x, this.y, this.width, this.height); // Если картинки нет, бежит розовый квадрат
+                    ctx.fillStyle = "pink"; ctx.fillRect(this.x, this.y, this.width, this.height);
                 }
             },
             update: function() {
@@ -72,31 +70,35 @@
             }
         };
 
-        // Трамваи (препятствия)
         const obstacles = [];
         function handleObstacles() {
-            if (frames % 100 === 0) { // Спавним трамвай
-                obstacles.push({ x: canvas.width, y: canvas.height - 90, width: 80, height: 40, speed: 6 });
+            // Спавним первый трамвай только после 1.5 секунд игры (frames > 100)
+            if (frames > 100 && frames % 120 === 0) { 
+                obstacles.push({ x: canvas.width + 50, y: canvas.height - 90, width: 70, height: 40, speed: 5 });
             }
             for (let i = 0; i < obstacles.length; i++) {
                 let obs = obstacles[i];
                 obs.x -= obs.speed;
-                ctx.fillStyle = "#B22222"; // Цвет трамвая
+                ctx.fillStyle = "#B22222"; 
                 ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
 
-                // Если Женя врезалась
-                if (zhenya.x < obs.x + obs.width && zhenya.x + zhenya.width > obs.x &&
-                    zhenya.y < obs.y + obs.height && zhenya.y + zhenya.height > obs.y) {
+                // ПРОЩАЮЩИЙ ХИТБОКС (уменьшили зону смерти на 15 пикселей с краев)
+                let marginX = 15;
+                let marginY = 10;
+                
+                if (zhenya.x + marginX < obs.x + obs.width && 
+                    zhenya.x + zhenya.width - marginX > obs.x &&
+                    zhenya.y + marginY < obs.y + obs.height && 
+                    zhenya.y + zhenya.height - marginY > obs.y) {
+                    
                     isGameOver = true;
-                    msgDiv.innerHTML = "ВЫ СПОТКНУЛИСЬ!<br>Саша догнал вас!<br>Теперь вы обязаны душить его ляшками.";
+                    msgDiv.innerHTML = "ВЫ СПОТКНУЛИСЬ!<br>Саша догнал вас!<br><br>Обновите страницу, чтобы попробовать снова.";
                     msgDiv.style.display = "block";
                 }
             }
-            // Удаляем старые трамваи
             while(obstacles.length > 0 && obstacles[0].x < -100) obstacles.shift();
         }
 
-        // Настройки Саши
         const sasha = {
             x: 10, width: 60, height: 80,
             draw: function() {
@@ -109,13 +111,11 @@
             }
         };
 
-        // Рисуем землю
         function drawGround() {
             ctx.fillStyle = "#556B2F";
             ctx.fillRect(0, canvas.height - 50, canvas.width, 50);
         }
 
-        // Главный цикл игры
         function loop() {
             if (isGameOver) return;
             ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -128,7 +128,6 @@
             requestAnimationFrame(loop);
         }
 
-        // Обработка тапов (прыжок)
         window.addEventListener('pointerdown', () => zhenya.jump());
         window.addEventListener('touchstart', (e) => { e.preventDefault(); zhenya.jump(); }, {passive: false});
 
