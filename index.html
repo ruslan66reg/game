@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Беги от Рыжевского</title>
+<!-- доработанная версия наброска game.html: github.com/ruslan66reg/game -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1b2a; touch-action: none;
+-webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const tg = window.Telegram && window.Telegram.WebApp;
+const IN_TG = !!(tg && tg.initData);
+const FROM_KEYBOARD = IN_TG && !(tg.initDataUnsafe && tg.initDataUnsafe.query_id); // sendData работает только с кнопки под полем ввода
+if (tg) { try { tg.ready(); tg.expand(); tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch (e) {} }
+function haptic(kind) { try { if (!tg || !tg.HapticFeedback) return;
+if (kind === "error" || kind === "success") tg.HapticFeedback.notificationOccurred(kind); else tg.HapticFeedback.impactOccurred(kind); } catch (e) {} }
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1, S = 1, VW = 440, GY = 0, TALL = 1, PX = 84;
+function resize() {
+DPR = Math.min(window.devicePixelRatio || 1, 2);
+W = window.innerWidth; H = window.innerHeight;
+cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+const portrait = H > W * 1.2;
+S = portrait ? Math.min(W / 370, H / 300) : Math.min(W / 400, H / 300); VW = W / S;
+GY = Math.round(H * (portrait ? 0.77 : 0.68)); PX = portrait ? 70 : 84;
+TALL = Math.max(1, Math.min(2.3, (GY / S) / 250)); // в портрете город выше и заполняет небо
+}
+window.addEventListener("resize", resize); resize();
+
+const M = 25; // единиц в метре
+const GRAV = 2500, JUMP_V = 780;
+const STAND_H = 44, SLIDE_H = 24;
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+let best = +(store.get("ryzh_best") || 0);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[(Math.random() * arr.length) | 0];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const SHOUTS = ["Иди фарма!", "Мешок отдай!", "Где мой кэш?!", "На завод, бегом!", "Газ в Курган!", "Женя, стой!", "Верни сотку!", "Я только спросить!", "Окак!", "Дай шаурму!", "Кредит сам себя не вернёт!", "Ума, фу!", "Я на 56-м быстрее!"];
+const CAUGHT = ["…и отправил на завод до утра", "…и забрал мешок", "…и увёз в Курган на Ласточке", "…и заставил фармить без перерыва", "…и забрал всю шаурму", "…и оформил на тебя кредит под 50%", "…и утащил в «Градусы»", "…и заставил слушать «Три дня дождя»",
+"…и сказал «окак»", "…и попросил сотку до стипендии", "…и посадил на 56-й до Шайдурово", "…и рассказал про своё обучение до утра"];
+
+function hex(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
+const PAL = {
+day: { top: hex("#4aa3f0"), bot: hex("#cdeeff"), far: hex("#9fc4de"), near: hex("#d39a74"), win: hex("#9cc6e3"), night: 0 },
+sunset: { top: hex("#5b3f8c"), bot: hex("#ff9a62"), far: hex("#8d6b8e"), near: hex("#a8695a"), win: hex("#ffcf8a"), night: 0.35 },
+night: { top: hex("#080d27"), bot: hex("#233a6b"), far: hex("#1b2846"), near: hex("#2a2e45"), win: hex("#ffd36b"), night: 1 },
+};
+const KEYS = [[0, "day"], [0.36, "day"], [0.46, "sunset"], [0.56, "night"], [0.84, "night"], [0.92, "sunset"], [1, "day"]];
+function lerpC(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+function rgb(c, a = 1) { return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`; }
+function palette(meters) {
+const p = (meters % 3500) / 3500;
+for (let i = 0; i < KEYS.length - 1; i++) {
+const [p0, k0] = KEYS[i], [p1, k1] = KEYS[i + 1];
+if (p >= p0 && p <= p1) {
+const t = p1 === p0 ? 0 : (p - p0) / (p1 - p0), A = PAL[k0], B = PAL[k1], out = {};
+for (const key of ["top", "bot", "far", "near", "win"]) out[key] = lerpC(A[key], B[key], t);
+out.night = A.night + (B.night - A.night) * t;
+return out;
+}
+}
+return PAL.day;
+}
+
+const TOUR = [[0, "АКАДЕМ"], [350, "ПЛОТИНКА"], [800, "ШАЙДУРОВО"], [1300, "КУРГАН"], [1900, "ЕМАНЖЕЛИНСК"], [2500, "МИАСС"], [3200, "КАЗАХСТАН"], [4000, "ЧЕЛЯБИНСК"]];
+const TOUR_LEN = 4800;
+const ZONE_JOKE = { "ПЛОТИНКА": "Плотинка. Тут страшно ходить", "ШАЙДУРОВО": "Шайдурово — где ты такое взял?", "КУРГАН": "Курган! В Кургане читать не учат",
+"ЕМАНЖЕЛИНСК": "Еманжелинск. Попробуй выговори", "МИАСС": "Миасс. Ещё не Казахстан", "КАЗАХСТАН": "КАЗАХСТАН! Тенге в кармане", "ЧЕЛЯБИНСК": "Челябинск. Суровее только Рыжевский", "АКАДЕМ": "Академ. Круг тура пройден!" };
+function zoneAt(meters) {
+const loop = Math.floor(meters / TOUR_LEN), r = meters - loop * TOUR_LEN;
+let z = TOUR[0][1]; for (const [m, n] of TOUR) if (r >= m) z = n;
+return { name: z, loop };
+}
+function drawTourSigns(dist) {
+const meters = dist / M, loop = Math.floor(meters / TOUR_LEN);
+for (const l of [loop, loop + 1]) for (const [m, name] of TOUR) {
+const x = PX + (l * TOUR_LEN + m) * M - dist + 160;
+if (x < -120 || x > VW + 120 || (l === 0 && m === 0)) continue;
+ctx.fillStyle = "#555"; ctx.fillRect(x - 2, -64, 3, 64); ctx.fillRect(x + 76, -64, 3, 64);
+ctx.fillStyle = "#fff"; ctx.fillRect(x - 10, -98, 98, 36);
+ctx.strokeStyle = "#111"; ctx.lineWidth = 2.2; ctx.strokeRect(x - 7, -95, 92, 30);
+ctx.fillStyle = "#111"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+ctx.fillText(name, x + 39, -80, 86);
+}
+}
+const BILLBOARDS = ["НА ЗАВОД →", "ФАРМА 24/7", "ГДЕ МОЙ КЭШ?", "УШИКС — ВСЁ ⚡", "КРЕДИТЫ У САНИ · 50%", "ШАУРМА · 3 В ДЕНЬ", "ОКАК", "ЛАСТОЧКА ДО КУРГАНА"];
+function drawBillboard(x, idx, pal) {
+ctx.fillStyle = "#3d4250"; ctx.fillRect(x + 20, -70, 4, 70); ctx.fillRect(x + 96, -70, 4, 70);
+ctx.fillStyle = "#1d2433"; ctx.fillRect(x, -118, 120, 50);
+const g = ctx.createLinearGradient(x, -116, x, -70);
+g.addColorStop(0, pal.night > 0.5 ? "#ffcf4a" : "#ffd84d"); g.addColorStop(1, pal.night > 0.5 ? "#f39c12" : "#ffb020");
+ctx.fillStyle = g; ctx.fillRect(x + 3, -115, 114, 44);
+ctx.fillStyle = "#1d2433"; ctx.font = "900 13px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+ctx.fillText(BILLBOARDS[((idx % BILLBOARDS.length) + BILLBOARDS.length) % BILLBOARDS.length], x + 60, -93, 106);
+if (pal.night > 0.5) { ctx.fillStyle = "rgba(255,220,120,0.25)"; ctx.fillRect(x - 4, -122, 128, 58); }
+}
+function drawVehicle(v) {
+const x = v.x;
+if (v.kind === "bus") {
+ctx.fillStyle = "#f4f4f0"; roundRect(x, 34, 170, 46, 8); ctx.fill();
+ctx.fillStyle = "#1f7a3f"; ctx.fillRect(x, 64, 170, 7);
+ctx.fillStyle = "#9cc6e3"; for (let i = 0; i < 6; i++) ctx.fillRect(x + 30 + i * 22, 40, 17, 16);
+ctx.fillRect(x + 4, 40, 20, 22);
+ctx.fillStyle = "#111"; ctx.fillRect(x + 30, 57, 60, 6);
+ctx.fillStyle = "#ffb000"; ctx.font = "bold 5px system-ui"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillText("56 ШАЙДУРОВО", x + 32, 60.2);
+ctx.fillStyle = "#1a1a1a"; ctx.beginPath(); ctx.arc(x + 30, 80, 9, 0, Math.PI * 2); ctx.arc(x + 140, 80, 9, 0, Math.PI * 2); ctx.fill();
+} else {
+ctx.fillStyle = "#111"; roundRect(x, 52, 90, 22, 6); ctx.fill();
+ctx.beginPath(); ctx.moveTo(x + 18, 52); ctx.lineTo(x + 28, 40); ctx.lineTo(x + 62, 40); ctx.lineTo(x + 74, 52); ctx.fill();
+ctx.fillStyle = "#8fb3cc"; ctx.fillRect(x + 30, 43, 14, 8); ctx.fillRect(x + 47, 43, 14, 8);
+ctx.fillStyle = "#fff"; ctx.font = "bold 5px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("ГРАНТА РУСЛАНА", x + 45, 64);
+ctx.fillStyle = "#1a1a1a"; ctx.beginPath(); ctx.arc(x + 20, 74, 7, 0, Math.PI * 2); ctx.arc(x + 72, 74, 7, 0, Math.PI * 2); ctx.fill();
+}
+}
+function drawBag(x, y, t) {
+y = -y + Math.sin(t * 5) * 2;
+ctx.fillStyle = "rgba(255,215,90,0.35)"; ctx.beginPath(); ctx.arc(x, y, 16, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#a8743a"; ctx.beginPath(); ctx.ellipse(x, y + 3, 11, 10, 0, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.moveTo(x - 5, y - 6); ctx.lineTo(x - 8, y - 13); ctx.lineTo(x + 8, y - 13); ctx.lineTo(x + 5, y - 6); ctx.fill();
+ctx.fillStyle = "#6e4a22"; ctx.fillRect(x - 6, y - 8, 12, 3);
+ctx.fillStyle = "#ffe08a"; ctx.font = "900 11px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("₽", x, y + 4);
+}
+
+function makeLayer(period, minH, maxH, minW, maxW, landmarks) {
+const out = []; let x = 0, seed = 7;
+const r = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+while (x < period) {
+const lm = landmarks.find(l => Math.abs(l.at - x) < 60 && !l.used);
+if (lm) { lm.used = true; out.push({ x, w: lm.w, h: lm.h, kind: lm.kind, seed: r() }); x += lm.w + 10; continue; }
+const w = minW + r() * (maxW - minW), h = minH + r() * (maxH - minH);
+out.push({ x, w, h, kind: r() < 0.25 ? "roof" : "flat", seed: r() }); x += w + r() * 10;
+}
+return out;
+}
+const FAR_P = 2200, NEAR_P = 1600;
+const FAR = makeLayer(FAR_P, 70, 150, 40, 80, [{ at: 700, w: 48, h: 235, kind: "vysotsky" }, { at: 1500, w: 42, h: 205, kind: "iset" }]);
+const NEAR = makeLayer(NEAR_P, 60, 110, 70, 120, []);
+const STARS = Array.from({ length: 70 }, () => [Math.random(), Math.random() * 0.6, Math.random() * 1.5 + 0.5]);
+
+function drawSky(pal) {
+const g = ctx.createLinearGradient(0, 0, 0, GY);
+g.addColorStop(0, rgb(pal.top)); g.addColorStop(1, rgb(pal.bot));
+ctx.fillStyle = g; ctx.fillRect(0, 0, W, GY + 2);
+if (pal.night > 0.05) {
+ctx.fillStyle = `rgba(255,255,255,${pal.night * 0.9})`;
+for (const [sx, sy, sr] of STARS) ctx.fillRect(sx * W, sy * GY, sr, sr);
+}
+if (pal.night < 0.8) {
+ctx.fillStyle = `rgba(255,255,255,${0.75 * (1 - pal.night)})`;
+ctx.beginPath(); // одним контуром — без тёмных наложений
+for (let i = 0; i < 4; i++) {
+const cx0 = ((i * 263 - (G ? G.dist : 0) * 0.03 * (1 + i * 0.2)) % (W + 300) + W + 300) % (W + 300) - 150, cy0 = GY * (0.24 + 0.08 * i);
+for (const [dx, dy, r] of [[0, 0, 18], [22, -9, 23], [46, 0, 17], [24, 5, 19]]) { ctx.moveTo(cx0 + dx + r, cy0 + dy); ctx.arc(cx0 + dx, cy0 + dy, r, 0, Math.PI * 2); }
+}
+ctx.fill("nonzero");
+}
+const cx = W * 0.8, cy = GY * 0.22;
+ctx.beginPath(); ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+ctx.fillStyle = pal.night > 0.5 ? "rgba(240,240,255,0.95)" : "rgba(255,230,120,0.95)"; ctx.fill();
+if (pal.night > 0.5) { ctx.beginPath(); ctx.arc(cx + 9, cy - 5, 22, 0, Math.PI * 2); ctx.fillStyle = rgb(pal.top); ctx.fill(); }
+}
+
+function drawCity(pal, dist) {
+const offF = (dist * 0.12) % FAR_P;
+ctx.fillStyle = rgb(pal.far);
+for (const k of [0, FAR_P]) for (const b of FAR) {
+const x = b.x - offF + k; if (x > VW || x + b.w < 0) continue;
+const bh = b.h * TALL;
+if (b.kind === "vysotsky") { // «Высоцкий» — ступенчатая башня
+ctx.fillRect(x, -bh * 0.82, b.w, bh * 0.82); ctx.fillRect(x + 6, -bh * 0.92, b.w - 12, bh * 0.1);
+ctx.fillRect(x + 14, -bh, b.w - 28, bh * 0.08); ctx.fillRect(x + b.w / 2 - 1, -bh - 14, 2, 14);
+} else if (b.kind === "iset") { // «Исеть» — скруглённая башня
+ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, -bh * 0.85);
+ctx.quadraticCurveTo(x + b.w * 0.2, -bh, x + b.w, -bh * 0.95); ctx.lineTo(x + b.w, 0); ctx.fill();
+} else {
+ctx.fillRect(x, -bh, b.w, bh);
+if (b.kind === "roof") ctx.fillRect(x + b.w * 0.4, -bh - 10, 3, 10);
+}
+if (pal.night > 0.4) {
+ctx.fillStyle = `rgba(255,211,107,${(pal.night - 0.4) * 0.8})`;
+for (let wy = 12; wy < bh - 8; wy += 14) for (let wx = 5; wx < b.w - 5; wx += 10)
+if (((b.seed * 997 + wx * 13 + wy * 7) | 0) % 5 === 0) ctx.fillRect(x + wx, -bh + wy, 3, 4);
+ctx.fillStyle = rgb(pal.far);
+}
+}
+const offN = (dist * 0.4) % NEAR_P;
+for (const k of [0, NEAR_P]) for (const b of NEAR) {
+const x = b.x - offN + k; if (x > VW || x + b.w < 0) continue;
+const bh = b.h * (1 + (TALL - 1) * 0.6);
+ctx.fillStyle = rgb(lerpC(pal.near, [0, 0, 0], b.seed * 0.25)); ctx.fillRect(x, -bh, b.w, bh);
+ctx.fillStyle = rgb(lerpC(pal.near, [0, 0, 0], 0.3)); ctx.fillRect(x - 2, -bh - 4, b.w + 4, 4);
+for (let wy = 10; wy < bh - 14; wy += 18) for (let wx = 8; wx < b.w - 10; wx += 16) {
+const lit = ((b.seed * 7919 + wx * 31 + wy * 17) | 0) % 3 !== 0;
+ctx.fillStyle = lit ? rgb(pal.win) : rgb(lerpC(pal.near, [0, 0, 0], 0.45));
+ctx.fillRect(x + wx, -bh + wy, 8, 10);
+}
+}
+}
+
+function drawStreet(pal, dist) {
+const below = (H - GY) / S + 4;
+ctx.fillStyle = pal.night > 0.5 ? "#4a4f5e" : "#9a9ca6"; ctx.fillRect(0, 0, VW, below);
+ctx.fillStyle = pal.night > 0.5 ? "#3a3e4b" : "#7f828c";
+const off = dist % 48;
+for (let x = -off; x < VW; x += 48) ctx.fillRect(x, 0, 2, 26);
+ctx.fillRect(0, 26, VW, 3);
+ctx.fillStyle = pal.night > 0.5 ? "#2b2d36" : "#55575f"; ctx.fillRect(0, 29, VW, below); // дорога
+ctx.fillStyle = "rgba(255,255,255,0.55)";
+const off2 = dist % 90;
+for (let x = -off2; x < VW; x += 90) ctx.fillRect(x, 52, 44, 3);
+ctx.fillStyle = pal.night > 0.5 ? "#6c7080" : "#c9cbd3"; ctx.fillRect(0, -3, VW, 3); // бордюр
+const off3 = dist % 340;
+for (let i = -1; i * 340 - off3 < VW + 40; i++) {
+const x = i * 340 - off3 + 200, idx = Math.floor(dist / 340) + i;
+if (idx % 5 === 0) drawBusStop(x, pal); else if (idx % 5 === 3) drawBillboard(x - 40, Math.floor(idx / 5), pal); else drawLamp(x, pal);
+}
+}
+function drawLamp(x, pal) {
+ctx.fillStyle = "#3d4250"; ctx.fillRect(x, -120, 4, 120); ctx.fillRect(x, -120, 22, 3);
+ctx.fillStyle = pal.night > 0.4 ? "#ffe9a8" : "#d8dde6"; ctx.fillRect(x + 16, -118, 9, 5);
+if (pal.night > 0.4) {
+const g = ctx.createRadialGradient(x + 20, -112, 2, x + 20, -60, 70);
+g.addColorStop(0, `rgba(255,230,150,${0.35 * pal.night})`); g.addColorStop(1, "rgba(255,230,150,0)");
+ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x + 16, -114); ctx.lineTo(x - 30, 0); ctx.lineTo(x + 70, 0); ctx.lineTo(x + 25, -114); ctx.fill();
+}
+}
+function drawBusStop(x, pal) {
+ctx.fillStyle = "rgba(170,210,235,0.35)"; ctx.fillRect(x - 40, -62, 80, 58);
+ctx.fillStyle = "#3d4250"; ctx.fillRect(x - 44, -66, 88, 5); ctx.fillRect(x - 44, -66, 3, 66); ctx.fillRect(x + 41, -66, 3, 66);
+ctx.fillRect(x + 56, -96, 3, 96);
+ctx.fillStyle = "#1f7a3f"; ctx.fillRect(x + 46, -112, 24, 18);
+ctx.fillStyle = "#fff"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center"; ctx.fillText("56", x + 58, -98);
+}
+
+const SPR = {}, SPR_OK = {};
+function cutout(img) {
+const H0 = 420, W0 = Math.max(1, Math.round(img.width * H0 / img.height)), n = W0 * H0;
+const c = document.createElement("canvas"); c.width = W0; c.height = H0;
+const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(img, 0, 0, W0, H0);
+const d = x.getImageData(0, 0, W0, H0), p = d.data;
+const cand = new Uint8Array(n), bg = new Uint8Array(n), seen = new Uint8Array(n), st = new Int32Array(n);
+for (let i = 0, j = 0; i < n; i++, j += 4) {
+const mx = Math.max(p[j], p[j + 1], p[j + 2]), mn = Math.min(p[j], p[j + 1], p[j + 2]);
+cand[i] = mx - mn <= 16 && mn >= 180 ? 1 : 0;
+}
+for (let s0 = 0; s0 < n; s0++) {
+if (!cand[s0] || seen[s0]) continue;
+let top = 0, len = 0, edge = false; st[top++] = s0; seen[s0] = 1;
+const comp = [];
+while (top) {
+const i = st[--top]; comp.push(i); len++;
+const xx = i % W0, yy = (i / W0) | 0;
+if (xx === 0 || yy === 0 || xx === W0 - 1 || yy === H0 - 1) edge = true;
+if (xx > 0 && cand[i - 1] && !seen[i - 1]) { seen[i - 1] = 1; st[top++] = i - 1; }
+if (xx < W0 - 1 && cand[i + 1] && !seen[i + 1]) { seen[i + 1] = 1; st[top++] = i + 1; }
+if (yy > 0 && cand[i - W0] && !seen[i - W0]) { seen[i - W0] = 1; st[top++] = i - W0; }
+if (yy < H0 - 1 && cand[i + W0] && !seen[i + W0]) { seen[i + W0] = 1; st[top++] = i + W0; }
+}
+if (edge || len > 25) for (const i of comp) bg[i] = 1;
+}
+const isBg = i => bg[i] === 1;
+const edgeOf = i => { const xx = i % W0; return (xx > 0 && isBg(i - 1)) || (xx < W0 - 1 && isBg(i + 1)) || (i >= W0 && isBg(i - W0)) || (i < n - W0 && isBg(i + W0)); };
+const cut = [];
+for (let i = 0; i < n; i++) if (!bg[i] && edgeOf(i)) cut.push(i);
+for (const i of cut) bg[i] = 1;
+let x0 = W0, y0 = H0, x1 = 0, y1 = 0;
+for (let i = 0, j = 3; i < n; i++, j += 4) {
+if (bg[i]) { p[j] = 0; continue; }
+p[j] = edgeOf(i) ? 150 : 255;
+const xx = i % W0, yy = (i / W0) | 0;
+if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy;
+}
+x.putImageData(d, 0, 0);
+const o = document.createElement("canvas"); o.width = Math.max(1, x1 - x0 + 1); o.height = Math.max(1, y1 - y0 + 1);
+o.getContext("2d").drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+return o;
+}
+for (const [k, file] of Object.entries({ zhenya: "zhenya.png", sasha: "sasha.jpg" })) {
+const key = "ryzh_spr_v1_" + k, cached = store.get(key), im = new Image();
+im.onload = () => {
+if (cached) { SPR[k] = im; SPR_OK[k] = true; return; }
+try { const o = cutout(im); SPR[k] = o; SPR_OK[k] = true; store.set(key, o.toDataURL("image/png")); } catch (e) {}
+};
+im.src = cached || file;
+}
+function drawSprite(k, x, y, h, ph, pose) {
+const img = SPR[k], w = h * img.width / img.height;
+ctx.save(); ctx.translate(x, y);
+if (pose === "slide") { ctx.translate(h * 0.45, -w * 0.5); ctx.rotate(-1.3); }
+else if (pose === "fall") { ctx.translate(-h * 0.2, -w * 0.45); ctx.rotate(1.3); }
+else {
+const run = pose === "run";
+ctx.translate(0, run ? -Math.abs(Math.sin(ph)) * 3 : 0);
+ctx.rotate(run ? Math.sin(ph) * 0.045 : pose === "jump" ? 0.16 : pose === "lunge" ? 0.3 : 0);
+if (run) ctx.scale(1 - Math.sin(ph * 2) * 0.02, 1 + Math.sin(ph * 2) * 0.025);
+}
+ctx.drawImage(img, -w * 0.55, -h, w, h);
+ctx.restore();
+}
+const UMA = { y: 0, vy: 0, ph: 0 };
+function updateUma(dt, obs, speed) {
+const ux = PX + 34;
+UMA.ph += dt * (8 + speed / 30);
+if (UMA.y <= 0) {
+UMA.y = 0; UMA.vy = 0;
+const next = obs.find(o => !o.dead && o.y0 === 0 && o.x + o.w > ux - 10 && o.x - ux < 26 + speed * 0.06);
+if (next) UMA.vy = next.type === "granta" ? 700 : 540;
+}
+if (UMA.vy !== 0 || UMA.y > 0) { UMA.vy -= GRAV * dt; UMA.y = Math.max(0, UMA.y + UMA.vy * dt); if (UMA.y === 0) UMA.vy = 0; }
+}
+function drawUma(x, y, ph) {
+const leg = Math.sin(ph) * 3;
+ctx.save(); ctx.translate(x, y);
+ctx.strokeStyle = "#6b3517"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+ctx.beginPath(); ctx.moveTo(-7, -4); ctx.lineTo(-7 + leg, 0); ctx.moveTo(-4, -4); ctx.lineTo(-4 - leg, 0);
+ctx.moveTo(5, -4); ctx.lineTo(5 + leg, 0); ctx.moveTo(8, -4); ctx.lineTo(8 - leg, 0); ctx.stroke();
+ctx.fillStyle = "#8a4b22"; ctx.beginPath(); ctx.ellipse(0, -6, 11, 4.2, 0, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.moveTo(-10, -7); ctx.lineTo(-16, -11 - Math.sin(ph * 2) * 2); ctx.lineTo(-10, -5); ctx.fill();
+ctx.beginPath(); ctx.ellipse(12, -10, 4.5, 3.6, -0.3, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.ellipse(16.5, -9, 3, 2, 0, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#5c2f13"; ctx.beginPath(); ctx.ellipse(10.5, -9, 1.8, 3.4, 0.4 + Math.sin(ph) * 0.2, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(19.2, -9.5, 1.1, 0, Math.PI * 2); ctx.arc(13.5, -11, 0.9, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+}
+function limb(x, y, a1, l1, a2, l2, w, col) {
+const x1 = x + Math.sin(a1) * l1, y1 = y + Math.cos(a1) * l1;
+const x2 = x1 + Math.sin(a1 + a2) * l2, y2 = y1 + Math.cos(a1 + a2) * l2;
+ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.lineJoin = "round";
+ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+return [x2, y2];
+}
+function shade(c, k) { const v = hex(c); return rgb(lerpC(v, [0, 0, 0], k)); }
+
+const ZHENYA = { skin: "#f2c9a5", hair: "#3b2a20", top: "#7b4bd6", legs: "#2f4a7a", shoe: "#f4f4f4", kind: "zhenya" };
+const RYZH = { skin: "#f4c7a1", hair: "#e0621a", top: "#2f9e57", legs: "#262a33", shoe: "#c23b22", kind: "ryzh" };
+
+function drawPerson(x, y, sc, ph, c, pose) {
+ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
+if (pose === "slide") {
+limb(-2, -8, 1.45, 11, 0.05, 11, 6, shade(c.legs, 0.25));
+limb(0, -8, 1.35, 11, 0.15, 11, 6, c.legs);
+ctx.fillStyle = c.shoe; ctx.fillRect(20, -9, 6, 5);
+ctx.strokeStyle = c.top; ctx.lineWidth = 11; ctx.lineCap = "round";
+ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(-13, -15); ctx.stroke();
+if (c.kind === "zhenya") drawBackpack(-14, -10, -0.5);
+limb(-11, -15, 1.9, 7, 0.4, 7, 4.5, c.top);
+drawHead(-18, -21, c, -0.5);
+ctx.restore(); return;
+}
+const s = pose === "ride" ? 0 : Math.sin(ph), cs = pose === "ride" ? 0 : Math.cos(ph);
+const air = pose === "jump", fall = pose === "fall", ride = pose === "ride";
+const hipY = -20 - (air ? 0 : Math.abs(cs) * 1.5);
+const lean = fall ? 0.6 : 0.18;
+const shX = Math.sin(lean) * 16, shY = hipY - Math.cos(lean) * 16;
+let a1 = air ? 0.9 : -s * 0.85, a2 = air ? -1.7 : -(0.25 + 1.1 * Math.max(0, cs));
+if (fall) { a1 = -0.9; a2 = -0.3; }
+if (ride) { a1 = -0.15; a2 = 0; }
+limb(0, hipY, a1, 10, a2, 10, 6, shade(c.legs, 0.25));
+limb(shX, shY + 2, air ? -2.6 : ride ? 1.1 : s * 0.9, 8, air ? 0.3 : ride ? 0.4 : 1.3, 7, 4.5, shade(c.top, 0.25));
+if (c.kind === "zhenya") drawBackpack(shX - 7, shY + 5, lean);
+ctx.strokeStyle = c.top; ctx.lineWidth = 12; ctx.lineCap = "round";
+ctx.beginPath(); ctx.moveTo(0, hipY); ctx.lineTo(shX, shY + 3); ctx.stroke();
+if (c.kind === "ryzh") { ctx.fillStyle = "#fff"; ctx.font = "bold 7px system-ui"; ctx.textAlign = "center"; ctx.fillText("$", shX * 0.5 + 1, hipY - 6); }
+a1 = air ? -0.4 : s * 0.85; a2 = air ? -1.3 : -(0.25 + 1.1 * Math.max(0, -cs));
+if (fall) { a1 = 0.9; a2 = -0.2; }
+if (ride) { a1 = 0.2; a2 = 0; }
+const foot = limb(0, hipY, a1, 10, a2, 10, 6, c.legs);
+ctx.fillStyle = c.shoe; ctx.beginPath(); ctx.ellipse(foot[0] + 2, foot[1], 4.5, 2.6, 0, 0, Math.PI * 2); ctx.fill();
+limb(shX, shY + 2, air ? -2.3 : ride ? 1.25 : -s * 0.9, 8, air ? 0.2 : ride ? 0.3 : 1.3, 7, 4.5, c.top);
+drawHead(shX + 2, shY - 7, c, lean);
+ctx.restore();
+}
+function drawBackpack(x, y, rot) {
+ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+ctx.fillStyle = "#e2a93b"; roundRect(-6, -8, 10, 14, 3); ctx.fill();
+ctx.fillStyle = "#8a4b22"; ctx.beginPath(); ctx.ellipse(-3, -10, 4.5, 3.5, -0.3, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.ellipse(-7.5, -11, 3, 2.2, -0.2, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#5c2f13"; ctx.beginPath(); ctx.ellipse(-1, -11, 1.8, 3.2, 0.5, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#111"; ctx.fillRect(-10, -12, 1.6, 1.6); ctx.fillRect(-5, -12, 1.2, 1.2);
+ctx.restore();
+}
+function drawHead(x, y, c, lean) {
+ctx.save(); ctx.translate(x, y); ctx.rotate(lean * 0.4);
+ctx.fillStyle = c.skin; ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = c.hair;
+if (c.kind === "ryzh") {
+ctx.beginPath(); ctx.moveTo(-8, -1);
+for (let i = 0; i <= 6; i++) { const a = Math.PI + i * Math.PI / 6; ctx.lineTo(Math.cos(a) * (i % 2 ? 11 : 7.5), Math.sin(a) * (i % 2 ? 11 : 7.5) - 1); }
+ctx.lineTo(8, -1); ctx.fill();
+ctx.beginPath(); ctx.moveTo(-6, 2); ctx.quadraticCurveTo(0, 13, 7, 2); ctx.lineTo(7, 4); ctx.quadraticCurveTo(1, 7, -6, 4); ctx.fill();
+ctx.fillStyle = "#3a1a10"; ctx.beginPath(); ctx.ellipse(4, 3.5, 2.2, 1.8, 0, 0, Math.PI * 2); ctx.fill(); // кричит
+} else {
+ctx.beginPath(); ctx.arc(-1, -2, 7.4, Math.PI * 0.95, Math.PI * 2.05); ctx.fill();
+ctx.fillRect(-8, -3, 4, 6);
+ctx.fillStyle = "#6b3a1f"; ctx.beginPath(); ctx.arc(4, 3.2, 1.6, 0, Math.PI); ctx.fill(); // улыбка-паника
+}
+ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(3.5, -1.5, 2.2, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(4.3, -1.5, 1.1, 0, Math.PI * 2); ctx.fill();
+if (c.kind === "ryzh") { ctx.strokeStyle = "#7a2d0c"; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(1, -5); ctx.lineTo(6, -4); ctx.stroke(); }
+ctx.restore();
+}
+function roundRect(x, y, w, h, r) {
+ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function drawScooter(x, t) {
+ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(x - 12, -4, 4, 0, Math.PI * 2); ctx.arc(x + 14, -4, 4, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#8bd400"; ctx.fillRect(x - 15, -9, 30, 4);
+ctx.strokeStyle = "#8bd400"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x + 13, -8); ctx.lineTo(x + 9, -40); ctx.lineTo(x + 2, -40); ctx.stroke();
+ctx.fillStyle = `rgba(139,212,0,${0.3 + 0.2 * Math.sin(t * 20)})`;
+for (let i = 0; i < 3; i++) ctx.fillRect(x - 30 - i * 14, -14 + i * 4, 10, 2);
+}
+
+const TYPES = {
+cone: { w: 22, y0: 0, y1: 30, from: 0, weight: 3 },
+cones: { w: 50, y0: 0, y1: 30, from: 120, weight: 2 },
+urn: { w: 26, y0: 0, y1: 36, from: 0, weight: 3 },
+puddle: { w: 64, y0: 0, y1: 5, from: 40, weight: 2 },
+pigeons: { w: 46, y0: 34, y1: 66, from: 220, weight: 2 },
+banner: { w: 40, y0: 32, y1: 2000, from: 320, weight: 2 },
+granta: { w: 104, y0: 0, y1: 44, from: 450, weight: 2 },
+};
+function drawObstacle(o, t) {
+const x = o.x;
+switch (o.type) {
+case "cone": case "cones": {
+const n = o.type === "cones" ? 2 : 1;
+for (let i = 0; i < n; i++) {
+const cx = x + 11 + i * 28;
+ctx.fillStyle = "#ff6a13"; ctx.beginPath(); ctx.moveTo(cx - 10, 0); ctx.lineTo(cx - 3, -30); ctx.lineTo(cx + 3, -30); ctx.lineTo(cx + 10, 0); ctx.fill();
+ctx.fillStyle = "#fff"; ctx.fillRect(cx - 7, -12, 14, 4); ctx.fillRect(cx - 5, -22, 10, 3);
+ctx.fillStyle = "#333"; ctx.fillRect(cx - 12, -2, 24, 2);
+} break;
+}
+case "urn":
+ctx.fillStyle = "#2e6b45"; ctx.beginPath(); ctx.moveTo(x + 2, -32); ctx.lineTo(x + 24, -32); ctx.lineTo(x + 21, 0); ctx.lineTo(x + 5, 0); ctx.fill();
+ctx.fillStyle = "#1f4d31"; ctx.fillRect(x, -36, 26, 5); ctx.fillStyle = "#cfd8dc"; ctx.fillRect(x + 9, -40, 8, 4); break;
+case "puddle":
+ctx.fillStyle = "rgba(80,140,210,0.85)"; ctx.beginPath(); ctx.ellipse(x + 32, -1, 34, 5, 0, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "rgba(255,255,255,0.6)"; ctx.fillRect(x + 14 + Math.sin(t * 3) * 3, -3, 12, 1.5); ctx.fillRect(x + 40, -2, 8, 1.2); break;
+case "pigeons":
+for (let i = 0; i < 3; i++) {
+const bx = x + 8 + i * 15, by = -44 - (i % 2) * 12 + Math.sin(t * 8 + i) * 2, f = Math.sin(t * 18 + i * 2);
+ctx.fillStyle = "#8a94a6"; ctx.beginPath(); ctx.ellipse(bx, by, 7, 4, 0, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#6f788a"; ctx.beginPath(); ctx.moveTo(bx - 3, by); ctx.lineTo(bx + 2, by - 9 * f); ctx.lineTo(bx + 5, by); ctx.fill();
+ctx.fillStyle = "#56607a"; ctx.beginPath(); ctx.arc(bx - 6, by - 2, 3, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#e3a21a"; ctx.fillRect(x + 8 + i * 15 - 10.5, by - 2.5, 2, 1.2);
+} break;
+case "banner":
+ctx.strokeStyle = "#333"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x + 4, -60); ctx.lineTo(x - 40, -700); ctx.moveTo(x + 36, -60); ctx.lineTo(x + 80, -700); ctx.stroke();
+ctx.fillStyle = "#d62839"; ctx.fillRect(x - 6, -64, 52, 30);
+ctx.fillStyle = "#fff"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center"; ctx.fillText("ОКАК", x + 20, -44); break;
+case "granta": {
+ctx.fillStyle = "#3d2b4f"; roundRect(x, -32, 104, 24, 6); ctx.fill();
+ctx.beginPath(); ctx.moveTo(x + 22, -32); ctx.lineTo(x + 34, -46); ctx.lineTo(x + 72, -46); ctx.lineTo(x + 86, -32); ctx.fill();
+ctx.fillStyle = "#a9d4ee"; ctx.beginPath(); ctx.moveTo(x + 28, -33); ctx.lineTo(x + 37, -43); ctx.lineTo(x + 52, -43); ctx.lineTo(x + 52, -33); ctx.fill();
+ctx.beginPath(); ctx.moveTo(x + 56, -33); ctx.lineTo(x + 56, -43); ctx.lineTo(x + 70, -43); ctx.lineTo(x + 80, -33); ctx.fill();
+ctx.fillStyle = "#fff"; ctx.fillRect(x + 2, -22, 18, 6); ctx.fillStyle = "#111"; ctx.font = "bold 5px system-ui"; ctx.textAlign = "center"; ctx.fillText("Е056КБ", x + 11, -17.5);
+ctx.fillStyle = "#ffd65a"; ctx.fillRect(x + 1, -30, 5, 4);
+ctx.fillStyle = "#1a1a1a"; ctx.beginPath(); ctx.arc(x + 24, -8, 9, 0, Math.PI * 2); ctx.arc(x + 82, -8, 9, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#9aa"; ctx.beginPath(); ctx.arc(x + 24, -8, 4, 0, Math.PI * 2); ctx.arc(x + 82, -8, 4, 0, Math.PI * 2); ctx.fill();
+break;
+}
+}
+}
+function drawShawarma(x, y, t, glow) {
+ctx.save(); ctx.translate(x, -y); ctx.rotate(-0.5 + Math.sin(t * 4 + x * 0.05) * 0.15);
+if (glow) { ctx.fillStyle = "rgba(255,230,120,0.35)"; ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.fill(); }
+ctx.fillStyle = "#f1d39a"; roundRect(-10, -5, 20, 10, 5); ctx.fill();
+ctx.fillStyle = "#d4a75a"; for (let i = -6; i <= 6; i += 4) ctx.fillRect(i, -5, 1.5, 10);
+ctx.fillStyle = "#5fb548"; ctx.beginPath(); ctx.arc(10, -2, 3.5, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "#d9432b"; ctx.beginPath(); ctx.arc(10, 2, 2.5, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+}
+function drawPower(it, t) {
+const y = -it.y + Math.sin(t * 4) * 3;
+ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.beginPath(); ctx.arc(it.x, y, 15, 0, Math.PI * 2); ctx.fill();
+if (it.type === "scooter") { ctx.save(); ctx.translate(0, y + 12); ctx.scale(0.7, 0.7); drawScooter(it.x / 0.7 + 4, t); ctx.restore(); }
+else {
+ctx.fillStyle = "#1c1c1c"; roundRect(it.x - 6, y - 11, 12, 22, 3); ctx.fill();
+ctx.fillStyle = "#3df0ff"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center"; ctx.fillText("⚡", it.x, y + 4);
+}
+}
+
+let state = "menu", paused = false, tPrev = null, clock = 0;
+let G;
+function newGame() {
+G = { t: 0, dist: 0, coins: 0, speed: 300, slowT: 0, shake: 0, hits: 0,
+p: { y: 0, vy: 0, slide: 0, onGround: true, coyote: 0, buffer: 0, hold: false, ph: 0 },
+obs: [], items: [], parts: [], nextObs: 420, nextPower: 500 + Math.random() * 300,
+chase: { level: 1, timer: 2.4, x: PX - 60, intro: true, shout: "Женя, стой! Верни сотку!", shoutT: 2.2, nextShout: 4 },
+power: { type: null, t: 0 }, flash: { text: "", t: 0 }, caughtT: 0, line: pick(CAUGHT), newBest: false,
+zone: "АКАДЕМ", tier: 0, veh: null, nextVeh: 9, bags: 0 };
+}
+newGame();
+let sessionBest = null;
+
+function speedNow() {
+const base = 300 + 310 * (1 - Math.exp(-G.t / 75));
+const boost = G.power.type === "scooter" ? 1.25 : 1;
+return base * boost * (1 - 0.4 * clamp(G.slowT, 0, 1));
+}
+
+function spawn() {
+const meters = G.dist / M;
+const pool = Object.entries(TYPES).filter(([, v]) => meters >= v.from);
+let sum = pool.reduce((a, [, v]) => a + v.weight, 0), r = Math.random() * sum, type = pool[0][0];
+for (const [k, v] of pool) { r -= v.weight; if (r <= 0) { type = k; break; } }
+const T = TYPES[type], x = VW + 40;
+G.obs.push({ type, x, w: T.w, y0: T.y0, y1: T.y1 });
+const sp = G.speed;
+const gap = sp * 0.85 + 150 + Math.random() * sp * 0.9 + (type === "granta" ? 60 : 0);
+if (Math.random() < 0.5) {
+if (T.y0 > 0) for (let i = 0; i < 4; i++) G.items.push({ type: "coin", x: x - 20 + i * 22, y: 12 });
+else for (let i = 0; i < 5; i++) { const dx = (i - 2) * 26; G.items.push({ type: "coin", x: x + T.w / 2 + dx, y: T.y1 + 22 + 40 * (1 - (dx / 70) ** 2) }); }
+}
+if (Math.random() < 0.55) { const n = 3 + (Math.random() * 4 | 0), sx = x + T.w + gap * 0.35; for (let i = 0; i < n; i++) G.items.push({ type: "coin", x: sx + i * 24, y: 14 }); }
+if (meters > 120 && Math.random() < 0.07) G.items.push({ type: "bag", x: x + T.w + gap * 0.5, y: 46 });
+if (meters >= G.nextPower) {
+G.items.push({ type: Math.random() < 0.55 ? "scooter" : "magnet", x: x + T.w + gap * 0.55, y: 70 });
+G.nextPower = meters + 550 + Math.random() * 500;
+}
+G.nextObs = gap + T.w;
+}
+
+function burst(x, y, col, n, spd) {
+for (let i = 0; i < n; i++) G.parts.push({ x, y, vx: rnd(-1, 1) * spd, vy: rnd(0.3, 1.2) * spd, life: rnd(0.4, 0.9), col, s: rnd(2, 4) });
+}
+
+function hitObstacle(o) {
+o.dead = true;
+burst(o.x + o.w / 2, Math.min(o.y1, 60) / 2 + o.y0, o.type === "puddle" ? "#6aa8e8" : o.type === "pigeons" ? "#8a94a6" : "#ff8c42", 16, 260);
+if (G.power.type === "scooter") { haptic("medium"); return; }
+G.shake = 0.35; G.hits++; haptic("heavy");
+if (G.chase.level > 0) return caught();
+G.chase.level = 1; G.chase.timer = 7; G.chase.intro = false; G.slowT = 1;
+G.chase.shout = pick(SHOUTS); G.chase.shoutT = 1.6;
+G.flash = { text: "⚠️ РЫЖЕВСКИЙ ДОГОНЯЕТ!", t: 1.6 };
+}
+function caught() {
+state = "caught"; G.caughtT = 0; haptic("error");
+G.chase.shout = "ПОЙМАЛ!"; G.chase.shoutT = 3;
+}
+function finish() {
+state = "over";
+const meters = Math.floor(G.dist / M);
+if (meters > best) { best = meters; store.set("ryzh_best", String(best)); G.newBest = true; }
+const run = { g: "runner", v: 1, d: meters, c: G.coins, ms: Math.round(G.t * 1000), h: G.hits };
+if (!sessionBest || run.d > sessionBest.d) sessionBest = run;
+if (FROM_KEYBOARD) {
+try { tg.MainButton.setText(`📤 Засчитать рекорд: ${sessionBest.d} м`); tg.MainButton.show(); } catch (e) {}
+}
+}
+function sendResult() {
+if (!sessionBest) return;
+try { tg.sendData(JSON.stringify(sessionBest)); } catch (e) { G.flash = { text: "Не получилось отправить 😢", t: 2 }; }
+}
+if (FROM_KEYBOARD) { try { tg.MainButton.onClick(sendResult); } catch (e) {} }
+
+function pressJump() {
+if (state === "menu") return startRun();
+if (state === "over") { if (G.overT > 0.6) startRun(); return; }
+if (paused) { paused = false; return; }
+if (state !== "run") return;
+const p = G.p; p.hold = true;
+if (p.slide > 0) p.slide = 0;
+if (p.onGround || p.coyote > 0) doJump(); else p.buffer = 0.13;
+}
+function doJump() { const p = G.p; p.vy = JUMP_V; p.onGround = false; p.coyote = 0; p.buffer = 0; p.air = 0; p.cut = false; haptic("light"); }
+function releaseJump() { G.p.hold = false; }
+function pressDown() {
+if (state !== "run" || paused) return;
+const p = G.p;
+if (!p.onGround) { p.vy = Math.min(p.vy, -1100); p.slideQueued = true; } else p.slide = 0.7;
+}
+function startRun() {
+newGame(); state = "run"; paused = false;
+try { tg && tg.MainButton.hide(); } catch (e) {}
+}
+window.addEventListener("keydown", e => {
+if (e.repeat) return;
+if (["Space", "ArrowUp", "KeyW"].includes(e.code)) { e.preventDefault(); pressJump(); }
+if (["ArrowDown", "KeyS"].includes(e.code)) { e.preventDefault(); pressDown(); }
+});
+window.addEventListener("keyup", e => { if (["Space", "ArrowUp", "KeyW"].includes(e.code)) releaseJump(); });
+let touch = null;
+cv.addEventListener("pointerdown", e => { e.preventDefault(); touch = { y: e.clientY, x: e.clientX, done: false }; pressJump(); }, { passive: false });
+cv.addEventListener("pointermove", e => {
+if (!touch || touch.done) return;
+if (e.clientY - touch.y > 26) { touch.done = true; pressDown(); }
+}, { passive: false });
+const endTouch = () => { touch = null; releaseJump(); };
+cv.addEventListener("pointerup", endTouch); cv.addEventListener("pointercancel", endTouch);
+document.addEventListener("visibilitychange", () => { if (document.hidden && state === "run") paused = true; tPrev = null; });
+
+function update(dt) {
+clock += dt;
+if (state === "menu") { G.dist += 120 * dt; G.p.ph += dt * 10; G.chase.x = PX - 70 + Math.sin(clock * 1.3) * 8; UMA.ph += dt * 12; return; }
+if (state === "over") { G.overT = (G.overT || 0) + dt; updateParts(dt); return; }
+if (paused) return;
+if (state === "caught") {
+G.caughtT += dt; G.speed *= Math.pow(0.02, dt); G.dist += G.speed * dt;
+G.chase.x += (PX - 16 - G.chase.x) * Math.min(1, dt * 6);
+G.p.y = Math.max(0, G.p.y + G.p.vy * dt); G.p.vy -= GRAV * dt;
+updateParts(dt); if (G.caughtT > 1.3) finish(); return;
+}
+G.t += dt; G.speed = speedNow();
+const zone = zoneAt(G.dist / M);
+if (zone.name !== G.zone) {
+G.zone = zone.name; G.flash = { text: "📍 " + (ZONE_JOKE[zone.name] || zone.name), t: 2.2 };
+if (zone.name === "КАЗАХСТАН") { G.chase.shout = "Тенге не принимаю!"; G.chase.shoutT = 1.8; }
+}
+const tier = Math.floor((G.speed - 300) / 70);
+if (tier > G.tier && G.power.type !== "scooter") { G.tier = tier; if (G.flash.t <= 0) G.flash = { text: "💨 ГАЗ! Быстрее!", t: 1.2 }; }
+G.nextVeh -= dt;
+if (!G.veh && G.nextVeh <= 0) { G.veh = { kind: Math.random() < 0.65 ? "bus" : "granta", x: VW + 30 }; G.nextVeh = rnd(14, 24); }
+if (G.veh) { G.veh.x -= (G.speed + 220) * dt; if (G.veh.x < -200) G.veh = null; }
+const move = G.speed * dt; G.dist += move;
+G.slowT = Math.max(0, G.slowT - dt); G.shake = Math.max(0, G.shake - dt);
+if (G.flash.t > 0) G.flash.t -= dt;
+const p = G.p; p.ph += dt * (6 + G.speed / 40);
+if (!p.onGround) {
+p.air += dt;
+if (!p.hold && !p.cut && p.vy > 0 && p.air > 0.14) { p.vy *= 0.55; p.cut = true; } // короткий тап — прыжок ниже
+p.vy -= GRAV * dt * (p.vy < 0 ? 1.25 : 1); p.y += p.vy * dt;
+if (p.y <= 0) { p.y = 0; p.vy = 0; p.onGround = true; if (p.slideQueued) { p.slide = 0.6; p.slideQueued = false; } if (p.buffer > 0) doJump(); }
+} else p.coyote = 0.08;
+if (!p.onGround) p.coyote = Math.max(0, p.coyote - dt);
+p.buffer = Math.max(0, p.buffer - dt); p.slide = Math.max(0, p.slide - dt);
+updateUma(dt, G.obs, G.speed);
+const ch = G.chase;
+if (ch.level > 0) { ch.timer -= dt; if (ch.timer <= 0) { ch.level = 0; ch.intro = false; } }
+const tx = ch.level > 0 ? PX - 52 : -90;
+ch.x += (tx - ch.x) * Math.min(1, dt * (ch.level > 0 ? 3 : 0.8));
+ch.shoutT -= dt; ch.nextShout -= dt;
+if (ch.x > -20 && ch.nextShout <= 0) { ch.shout = pick(SHOUTS); ch.shoutT = 1.5; ch.nextShout = rnd(2.5, 4); }
+if (G.power.type) { G.power.t -= dt; if (G.power.t <= 0) G.power.type = null; }
+G.nextObs -= move; if (G.nextObs <= 0) spawn();
+const ph = p.slide > 0 ? SLIDE_H : STAND_H;
+const pl = PX - 9, pr = PX + 9, pb = p.y, pt = p.y + ph;
+for (const o of G.obs) {
+o.x -= move;
+if (!o.dead && o.x + 3 < pr && o.x + o.w - 3 > pl && pb < o.y1 - 2 && pt > o.y0 + 2) hitObstacle(o);
+}
+G.obs = G.obs.filter(o => !o.dead && o.x + o.w > -60);
+for (const it of G.items) {
+it.x -= move;
+if (it.type === "coin" && G.power.type === "magnet" && it.x < PX + 220 && it.x > PX - 30) {
+it.x += (PX - it.x) * Math.min(1, dt * 7); it.y += (p.y + 22 - it.y) * Math.min(1, dt * 7);
+}
+const r = it.type === "coin" ? 9 : it.type === "bag" ? 12 : 14;
+if (!it.got && Math.abs(it.x - PX) < 9 + r && it.y + r > pb && it.y - r < pt) {
+it.got = true;
+if (it.type === "coin") { G.coins++; burst(it.x, it.y, "#ffd166", 5, 120); }
+else if (it.type === "bag") { G.coins += 10; G.bags++; burst(it.x, it.y, "#ffd166", 18, 220); haptic("medium"); G.flash = { text: "💰 МЕШОК! +10 шаурмы", t: 1.6 }; }
+else {
+G.power = { type: it.type, t: it.type === "scooter" ? 6 : 8 }; haptic("medium");
+G.flash = { text: it.type === "scooter" ? "🛴 САМОКАТ! Тебя не догнать" : "⚡ ЭНЕРГЕТИК! Шаурма летит сама", t: 1.8 };
+if (it.type === "scooter") { ch.level = 0; ch.intro = false; }
+}
+}
+}
+G.items = G.items.filter(it => !it.got && it.x > -40);
+updateParts(dt);
+}
+function updateParts(dt) {
+for (const q of G.parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vy -= 900 * dt; q.life -= dt; }
+G.parts = G.parts.filter(q => q.life > 0);
+}
+
+function text(str, x, y, size, color, align = "left", weight = "800", stroke = true, maxW = W - 24) {
+const font = sz => `${weight} ${sz}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+ctx.font = font(size); const mw = ctx.measureText(str).width;
+if (mw > maxW) { size = size * maxW / mw; ctx.font = font(size); } // ужимаем, чтобы влезло в экран
+ctx.textAlign = align; ctx.textBaseline = "middle";
+if (stroke) { ctx.lineWidth = Math.max(3, size / 6); ctx.strokeStyle = "rgba(0,0,0,0.45)"; ctx.lineJoin = "round"; ctx.strokeText(str, x, y); }
+ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+function bubble(x, y, str) {
+ctx.font = "700 11px system-ui"; const w = ctx.measureText(str).width + 14;
+const bx = clamp(x - w / 2, 4, VW - w - 4);
+ctx.fillStyle = "#fff"; roundRect(bx, y - 22, w, 18, 8); ctx.fill();
+ctx.beginPath(); ctx.moveTo(x - 4, y - 5); ctx.lineTo(x + 2, y + 2); ctx.lineTo(x + 5, y - 5); ctx.fill();
+ctx.fillStyle = "#222"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillText(str, bx + 7, y - 13);
+}
+function render() {
+const meters = G.dist / M, pal = palette(meters);
+ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+drawSky(pal);
+const sh = G.shake > 0 ? (Math.random() - 0.5) * 8 * G.shake / 0.35 : 0;
+ctx.setTransform(DPR * S, 0, 0, DPR * S, DPR * sh, DPR * (GY + sh * 0.5));
+drawCity(pal, G.dist);
+drawStreet(pal, G.dist);
+if (G.veh) drawVehicle(G.veh);
+drawTourSigns(G.dist);
+for (const it of G.items) it.type === "coin" ? drawShawarma(it.x, it.y, clock, G.power.type === "magnet") : it.type === "bag" ? drawBag(it.x, it.y, clock) : drawPower(it, clock);
+for (const o of G.obs) if (o.type !== "banner") drawObstacle(o, clock);
+const ch = G.chase, p = G.p;
+if (ch.x > -40) {
+const lunge = state === "caught" && G.caughtT > 0.5;
+if (SPR_OK.sasha) drawSprite("sasha", ch.x, 0, 60, p.ph * 0.95 + 1.3, lunge ? "lunge" : "run");
+else drawPerson(ch.x, 0, 1.12, p.ph * 0.95 + 1.3, RYZH, lunge ? "jump" : "run");
+if (ch.shoutT > 0 && state !== "menu") bubble(ch.x + 6, -62, ch.shout);
+}
+const pose = state === "caught" || state === "over" ? "fall" : p.slide > 0 ? "slide" : !p.onGround ? "jump" : "run";
+if (G.power.type === "scooter" && state === "run") {
+ctx.save(); ctx.translate(0, -p.y); drawScooter(PX, clock); ctx.restore();
+if (SPR_OK.zhenya) drawSprite("zhenya", PX - 2, -9 - p.y, 56, 0, p.slide > 0 ? "slide" : "ride");
+else drawPerson(PX - 2, -9 - p.y, 1, 0, ZHENYA, p.slide > 0 ? "slide" : "ride");
+}
+else if (SPR_OK.zhenya) drawSprite("zhenya", PX, -p.y, 56, p.ph, pose);
+else drawPerson(PX, -p.y, 1, p.ph, ZHENYA, pose);
+if (state !== "caught" && state !== "over") drawUma(PX + 34, -UMA.y, UMA.ph);
+for (const o of G.obs) if (o.type === "banner") drawObstacle(o, clock);
+for (const q of G.parts) { ctx.fillStyle = q.col; ctx.globalAlpha = clamp(q.life * 2, 0, 1); ctx.fillRect(q.x, -q.y, q.s, q.s); }
+ctx.globalAlpha = 1;
+
+ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+if (state === "run" && G.chase.level > 0 && !G.chase.intro) {
+const a = 0.25 + 0.15 * Math.sin(clock * 10);
+const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+g.addColorStop(0, "rgba(220,30,30,0)"); g.addColorStop(1, `rgba(220,30,30,${a})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+if (state === "menu") return drawMenu();
+text(`${Math.floor(meters)} м`, 16, 30, 30, "#fff");
+text(`🌯 ${G.coins}`, 16, 64, 20, "#ffe08a");
+const zz = zoneAt(G.dist / M);
+text(`📍 ${G.zone[0] + G.zone.slice(1).toLowerCase()}${zz.loop ? " · тур " + (zz.loop + 1) : ""}`, 16, 92, 14, "#fff", "left", "700");
+text(`Рекорд ${Math.max(best, Math.floor(meters))} м`, W - 16, 30, 15, "#fff", "right", "700");
+if (G.power.type) {
+const total = G.power.type === "scooter" ? 6 : 8, w = 120;
+ctx.fillStyle = "rgba(0,0,0,0.35)"; roundRectPx(W - 16 - w, 50, w, 12, 6); ctx.fill();
+ctx.fillStyle = G.power.type === "scooter" ? "#8bd400" : "#3df0ff"; roundRectPx(W - 16 - w, 50, w * clamp(G.power.t / total, 0, 1), 12, 6); ctx.fill();
+text(G.power.type === "scooter" ? "🛴" : "⚡", W - 24 - w, 56, 14, "#fff", "right", "700", false);
+}
+if (G.flash.t > 0 && state === "run") text(G.flash.text, W / 2, H * 0.2, Math.min(24, W / 18), "#fff", "center");
+if (paused) { overlay(0.5); text("⏸ Пауза", W / 2, H * 0.42, 34, "#fff", "center"); text("нажми, чтобы бежать дальше", W / 2, H * 0.42 + 40, 16, "#fff", "center", "600"); }
+if (state === "over") drawOver();
+}
+function roundRectPx(x, y, w, h, r) { roundRect(x, y, Math.max(w, 0.1), h, Math.min(r, w / 2 + 0.01)); }
+function overlay(a) { ctx.fillStyle = `rgba(8,12,30,${a})`; ctx.fillRect(0, 0, W, H); }
+function drawMenu() {
+overlay(0.35);
+const big = Math.min(44, W / 9);
+text("БЕГИ", W / 2, H * 0.16, big * 0.8, "#ffd166", "center", "900");
+text("ОТ РЫЖЕВСКОГО", W / 2, H * 0.16 + big, big, "#fff", "center", "900");
+text("Летний тур орешков: Академ → Курган → Казахстан", W / 2, H * 0.16 + big * 1.9, Math.min(16, W / 26), "#fff", "center", "600");
+const lines = ["👆 Тап / пробел — прыжок (держи — выше)", "👇 Свайп вниз / ↓ — пригнуться под «ОКАК» и голубей",
+"💥 Врезался — Рыжевский догоняет. Второй раз — поймал", "🛴 Самокат — неуязвимость · ⚡ Энергетик — магнит · 💰 Мешок +10", "🌯 Собирай шаурму — в боте она станет монетами"];
+const room = H - GY - 34, fs = clamp(Math.min(14, W / 30, room / (lines.length * 1.6)), 9, 14);
+lines.forEach((l, i) => text(l, W / 2, GY + 20 + fs / 2 + i * fs * 1.6, fs, "#fff", "center", "600"));
+const pulse = 1 + 0.06 * Math.sin(clock * 5);
+text("Нажми, чтобы бежать", W / 2, H * 0.46, Math.min(26, W / 15) * pulse, "#fff", "center", "900");
+if (best) text(`Твой рекорд: ${best} м`, W / 2, H * 0.46 + 34, 15, "#ffe08a", "center", "700");
+if (!IN_TG) text("Открой игру через бота — тогда рекорд засчитается", W / 2, H - 20, 12, "rgba(255,255,255,0.8)", "center", "600", false);
+}
+function drawOver() {
+overlay(0.55);
+const cw = Math.min(340, W - 32), chh = 250, x = (W - cw) / 2, y = H * 0.18;
+ctx.fillStyle = "rgba(255,255,255,0.96)"; roundRectPx(x, y, cw, chh, 18); ctx.fill();
+text("🧔 РЫЖЕВСКИЙ ПОЙМАЛ!", W / 2, y + 34, 22, "#d62839", "center", "900", false, cw - 24);
+text(G.line, W / 2, y + 62, 14, "#333", "center", "600", false, cw - 24);
+text(`${Math.floor(G.dist / M)} м`, W / 2, y + 108, 42, "#111", "center", "900", false);
+text(`🌯 шаурмы: ${G.coins}` + (G.bags ? ` · 💰 мешков: ${G.bags}` : "") + ` · 📍 ${G.zone[0] + G.zone.slice(1).toLowerCase()}`, W / 2, y + 148, 15, "#555", "center", "700", false, cw - 24);
+text(G.newBest ? "🏆 НОВЫЙ РЕКОРД!" : `Рекорд: ${best} м`, W / 2, y + 178, 16, G.newBest ? "#e08a00" : "#777", "center", "800", false);
+if (G.overT > 0.6) text("Нажми, чтобы ещё раз", W / 2, y + 220, 16, "#7b4bd6", "center", "800", false);
+if (IN_TG && !FROM_KEYBOARD) text("Чтобы засчитать рекорд, открой игру кнопкой в личке бота", W / 2, y + chh + 24, 12, "#fff", "center", "600");
+else if (FROM_KEYBOARD) text("Кнопка внизу отправит лучший забег в бота", W / 2, y + chh + 24, 12, "#fff", "center", "600");
+}
+
+function frame(ts) {
+if (tPrev === null) tPrev = ts;
+const dt = Math.min(1 / 30, (ts - tPrev) / 1000); tPrev = ts;
+update(dt); render();
+requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
