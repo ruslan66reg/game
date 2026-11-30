@@ -287,10 +287,10 @@ const o = document.createElement("canvas"); o.width = Math.max(1, x1 - x0 + 1); 
 o.getContext("2d").drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
 return o;
 }
-for (const [k, file] of Object.entries({ zhenya: "zhenya.png", sasha: "sasha.jpg" })) {
+for (const [k, file] of Object.entries({ zhenya: "zhenya_run.png", sasha: "sasha_run.png" })) {
 const key = "ryzh_spr_v1_" + k, cached = store.get(key), im = new Image();
 im.onload = () => {
-if (cached) { SPR[k] = im; SPR_OK[k] = true; return; }
+if (cached || file.endsWith("_run.png")) { SPR[k] = im; SPR_OK[k] = true; return; }
 try { const o = cutout(im); SPR[k] = o; SPR_OK[k] = true; store.set(key, o.toDataURL("image/png")); } catch (e) {}
 };
 im.src = cached || file;
